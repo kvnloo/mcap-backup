@@ -123,7 +123,11 @@ func (w *Writer) WriteSchema(s *Schema) (err error) {
 	if err != nil {
 		return err
 	}
-	w.AddSchema(s)
+	if _, ok := w.schemas[s.ID]; !ok {
+		snapshot := *s
+		snapshot.Data = bytes.Clone(s.Data)
+		w.AddSchema(&snapshot)
+	}
 	return nil
 }
 
@@ -172,7 +176,11 @@ func (w *Writer) WriteChannel(c *Channel) error {
 			return err
 		}
 	}
-	w.AddChannel(c)
+	if _, ok := w.channels[c.ID]; !ok {
+		snapshot := *c
+		snapshot.Metadata = maps.Clone(c.Metadata)
+		w.AddChannel(&snapshot)
+	}
 	return nil
 }
 
@@ -182,9 +190,7 @@ func (w *Writer) WriteChannel(c *Channel) error {
 func (w *Writer) AddChannel(c *Channel) {
 	if _, ok := w.channels[c.ID]; !ok {
 		w.Statistics.ChannelCount++
-		snapshot := *c
-		snapshot.Metadata = maps.Clone(c.Metadata)
-		w.channels[c.ID] = &snapshot
+		w.channels[c.ID] = c
 		w.channelIDs = append(w.channelIDs, c.ID)
 	}
 }

@@ -923,3 +923,157 @@ func TestStatisticsTimeRangeWithCopiedChunk(t *testing.T) {
 	assert.Equal(t, uint64(3), info.Statistics.MessageStartTime)
 	assert.Equal(t, uint64(12), info.Statistics.MessageEndTime)
 }
+
+func TestWriterSnapshotsChannelForSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		chunked bool
+	}{
+		{name: "unchunked", chunked: false},
+		{name: "chunked", chunked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			w, err := NewWriter(&buf, &WriterOptions{Chunked: tc.chunked})
+			require.NoError(t, err)
+			require.NoError(t, w.WriteHeader(&Header{}))
+			require.NoError(t, w.WriteSchema(&Schema{
+				ID:       1,
+				Name:     "std_msgs/String",
+				Encoding: "ros2msg",
+				Data:     []byte("string data\n"),
+			}))
+			channel := &Channel{
+				ID:              1,
+				SchemaID:        1,
+				Topic:           "/camera",
+				MessageEncoding: "json",
+				Metadata:        map[string]string{"frame_id": "front"},
+			}
+			require.NoError(t, w.WriteChannel(channel))
+			require.NoError(t, w.WriteMessage(&Message{ChannelID: 1, Data: []byte("{}")}))
+
+			channel.SchemaID = 0
+			channel.Topic = "/rear_camera"
+			channel.MessageEncoding = "protobuf"
+			channel.Metadata["frame_id"] = "rear"
+			channel.Metadata["extra"] = "mutated"
+			require.NoError(t, w.Close())
+
+			lexer, err := NewLexer(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer lexer.Close()
+			var dataChannel *Channel
+			for {
+				typ, record, err := lexer.Next(nil)
+				require.NoError(t, err)
+				if typ == TokenDataEnd {
+					break
+				}
+				if typ == TokenChannel && dataChannel == nil {
+					dataChannel, err = ParseChannel(record)
+					require.NoError(t, err)
+				}
+			}
+			require.NotNil(t, dataChannel)
+			require.Equal(t, uint16(1), dataChannel.SchemaID)
+			require.Equal(t, "/camera", dataChannel.Topic)
+			require.Equal(t, "json", dataChannel.MessageEncoding)
+			require.Equal(t, map[string]string{"frame_id": "front"}, dataChannel.Metadata)
+
+			reader, err := NewReader(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer reader.Close()
+			info, err := reader.Info()
+			require.NoError(t, err)
+			require.Equal(t, dataChannel, info.Channels[1])
+
+			msgReader, err := NewReader(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer msgReader.Close()
+			it, err := msgReader.Messages(WithTopics([]string{"/camera"}))
+			require.NoError(t, err)
+			_, msgChannel, msg, err := it.Next(nil)
+			require.NoError(t, err)
+			require.Equal(t, dataChannel, msgChannel)
+			require.Equal(t, []byte("{}"), msg.Data)
+			_, _, _, err = it.Next(nil)
+			require.ErrorIs(t, err, io.EOF)
+		})
+	}
+}
+
+func TestWriterSnapshotsSchemaForSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		chunked bool
+	}{
+		{name: "unchunked", chunked: false},
+		{name: "chunked", chunked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			w, err := NewWriter(&buf, &WriterOptions{Chunked: tc.chunked})
+			require.NoError(t, err)
+			require.NoError(t, w.WriteHeader(&Header{}))
+			schema := &Schema{
+				ID:       1,
+				Name:     "std_msgs/String",
+				Encoding: "ros2msg",
+				Data:     []byte("string data\n"),
+			}
+			require.NoError(t, w.WriteSchema(schema))
+			require.NoError(t, w.WriteChannel(&Channel{
+				ID:              1,
+				SchemaID:        1,
+				Topic:           "/camera",
+				MessageEncoding: "cdr",
+			}))
+			require.NoError(t, w.WriteMessage(&Message{ChannelID: 1, Data: []byte("hello")}))
+
+			schema.Name = "mutated/Schema"
+			schema.Encoding = "protobuf"
+			schema.Data[0] = 'X'
+			require.NoError(t, w.Close())
+
+			lexer, err := NewLexer(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer lexer.Close()
+			var dataSchema *Schema
+			for {
+				typ, record, err := lexer.Next(nil)
+				require.NoError(t, err)
+				if typ == TokenDataEnd {
+					break
+				}
+				if typ == TokenSchema && dataSchema == nil {
+					dataSchema, err = ParseSchema(record)
+					require.NoError(t, err)
+				}
+			}
+			require.NotNil(t, dataSchema)
+			require.Equal(t, "std_msgs/String", dataSchema.Name)
+			require.Equal(t, "ros2msg", dataSchema.Encoding)
+			require.Equal(t, []byte("string data\n"), dataSchema.Data)
+
+			reader, err := NewReader(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer reader.Close()
+			info, err := reader.Info()
+			require.NoError(t, err)
+			require.Equal(t, dataSchema, info.Schemas[1])
+
+			msgReader, err := NewReader(bytes.NewReader(buf.Bytes()))
+			require.NoError(t, err)
+			defer msgReader.Close()
+			it, err := msgReader.Messages(WithTopics([]string{"/camera"}))
+			require.NoError(t, err)
+			msgSchema, _, msg, err := it.Next(nil)
+			require.NoError(t, err)
+			require.Equal(t, dataSchema, msgSchema)
+			require.Equal(t, []byte("hello"), msg.Data)
+			_, _, _, err = it.Next(nil)
+			require.ErrorIs(t, err, io.EOF)
+		})
+	}
+}
